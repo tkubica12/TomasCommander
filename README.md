@@ -22,7 +22,7 @@ before the release cleanup.
 ## Download and run
 
 Download `tomas-commander.exe` from [GitHub Releases](https://github.com/tkubica12/TomasCommander/releases).
-The latest version is **v0.10.0**, an experimental Windows x64 release.
+The latest version is **v0.11.0**, an experimental Windows x64 release.
 No installer or Rust toolchain is needed to run the downloaded executable.
 The binary is unsigned; this project does not provide code-signing or support.
 
@@ -39,7 +39,7 @@ The binary is unsigned; this project does not provide code-signing or support.
 - Tabs in each pane (Ctrl+T, Ctrl+W, Ctrl+Tab) with their own folder, sort,
   filter, focus and Back/Forward history (Alt+Left/Right or mouse side
   buttons); tab folders are restored at the next launch.
-- Copy, move, Recycle Bin deletion, rename and new folder, with
+- Copy, move, permanent deletion, rename and new folder, with
   exact-path confirmation and durable operation receipts. Copy/Move conflicts
   offer Skip, Replace older, Replace all (originals to the Recycle Bin) or Keep
   both, and same-name folders are merged. Moves across drives copy, verify
@@ -106,7 +106,7 @@ The binary is unsigned; this project does not provide code-signing or support.
 | Alt+Up | Saved places, including Add current folder |
 | Ctrl+F / Ctrl+Shift+F | Filter / recursive filename search |
 | Ctrl+Shift+S | Cycle sorting: name A-Z / newest first / largest first |
-| Ctrl+Shift+C / Ctrl+Shift+M / Ctrl+Shift+D | Copy / move / Recycle Bin |
+| Ctrl+Shift+C / Ctrl+Shift+M / Ctrl+Shift+D | Copy / move / permanent delete |
 | Ctrl+Shift+K | Clone focused file in the same folder |
 | Ctrl+Shift+U | Undo: review the inverse of the latest undoable operation |
 | Ctrl+Shift+N / Ctrl+Shift+E / Ctrl+Shift+R | New folder / rename / refresh |

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## v0.11.0 - 2026-12-04
+
+Permanent delete, faster planning and safer operation journaling for Windows x64.
+
+- Interactive Delete (`Ctrl+Shift+D`, `/delete`, action bar and context menu)
+  now permanently removes approved items without sending them to the Recycle
+  Bin, with a clear permanent-deletion confirmation, live progress and
+  cancellation. Read-only files are handled automatically and internal symlinks
+  or junctions are removed without following their targets. AI commands, AI
+  change proposals, conflict replacement, cross-volume Move and Undo continue to
+  use the Recycle Bin.
+- Delete, Recycle and non-merging same-volume Move now plan, validate and
+  journal only the selected top-level items (and merged folders when merging)
+  instead of walking every descendant, drastically speeding up preparation on
+  large directory trees and keeping journal records well within the 16 MiB limit.
+- Fixed a journal claim bug where an oversized plan created an empty 0-byte
+  `.operation` file before failing the 16 MiB check, leaving a damaged record
+  that blocked subsequent operations.
+
+Unsigned, unsupported and provided at your own risk.
+
 ## v0.10.0 - 2026-11-22
 
 - The status bar shows bytes written, completed items and estimated time left

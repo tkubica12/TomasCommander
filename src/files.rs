@@ -410,6 +410,7 @@ pub enum Operation {
     Copy,
     Move,
     Recycle,
+    Delete,
 }
 
 impl Operation {
@@ -417,7 +418,7 @@ impl Operation {
         match self {
             Self::Copy => "Copy",
             Self::Move => "Move",
-            Self::Recycle => "Delete",
+            Self::Recycle | Self::Delete => "Delete",
         }
     }
 }
@@ -596,6 +597,37 @@ impl CopyProgress {
     }
 }
 
+/// Live counters for a single approved permanent deletion.
+#[derive(Debug)]
+pub struct DeleteProgress {
+    pub total_items: usize,
+    started: OnceLock<Instant>,
+    completed_items: AtomicUsize,
+    removed_entries: AtomicU64,
+}
+
+impl DeleteProgress {
+    pub fn for_plan(plan: &Plan) -> Option<Self> {
+        if plan.operation != Operation::Delete {
+            return None;
+        }
+        Some(Self {
+            total_items: plan.sources.len(),
+            started: OnceLock::new(),
+            completed_items: AtomicUsize::new(0),
+            removed_entries: AtomicU64::new(0),
+        })
+    }
+
+    pub fn snapshot(&self) -> Option<(Instant, usize, u64)> {
+        Some((
+            *self.started.get()?,
+            self.completed_items.load(Ordering::Relaxed),
+            self.removed_entries.load(Ordering::Relaxed),
+        ))
+    }
+}
+
 /// Optional progress reporting and effect seams; defaults use the real Recycle Bin.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -605,6 +637,7 @@ pub struct Hooks<'a> {
     /// Runs after a verified-copy target is flushed and closed, before it is re-read.
     pub copied: &'a dyn Fn(&Path, &Path),
     pub progress: Option<&'a CopyProgress>,
+    pub delete_progress: Option<&'a DeleteProgress>,
 }
 
 fn no_copy_hook(_source: &Path, _target: &Path) {}
@@ -615,6 +648,7 @@ impl Default for Hooks<'static> {
             recycle: &crate::platform::recycle_many,
             copied: &no_copy_hook,
             progress: None,
+            delete_progress: None,
         }
     }
 }
@@ -1224,12 +1258,13 @@ fn plan_with_target_name(
     if sources.is_empty() {
         return Err("Select or focus an item first.".into());
     }
-    let policy = if operation == Operation::Recycle {
+    let no_destination = matches!(operation, Operation::Recycle | Operation::Delete);
+    let policy = if no_destination {
         ConflictPolicy::Fail
     } else {
         policy
     };
-    let destination = if operation == Operation::Recycle {
+    let destination = if no_destination {
         None
     } else {
         let destination = destination.ok_or("Choose a destination folder.")?;
@@ -1244,7 +1279,7 @@ fn plan_with_target_name(
         .map(|path| scope.mutation_source(path))
         .collect::<FileResult<_>>()?;
     if sources.iter().any(|source| source.file_name().is_none()) {
-        return Err("Filesystem roots cannot be copied, moved, or recycled.".into());
+        return Err("Filesystem roots cannot be copied, moved, or deleted.".into());
     }
     for (index, source) in sources.iter().enumerate() {
         if sources
@@ -1272,6 +1307,12 @@ fn plan_with_target_name(
             }
         }
     }
+    let strategy = match (operation, &destination) {
+        (Operation::Move, Some(destination)) => {
+            Some(move_strategy(&sources, destination, options)?)
+        }
+        _ => None,
+    };
     let mut nodes = Vec::new();
     for source in &sources {
         let target = destination.as_ref().map(|destination| {
@@ -1282,12 +1323,14 @@ fn plan_with_target_name(
             }))
         });
         // Children of a newly created or renamed folder cannot conflict.
-        let mut stack = vec![(source.clone(), target, false)];
-        while let Some((source, target, fresh)) = stack.pop() {
+        let mut stack = vec![(source.clone(), target, false, true)];
+        while let Some((source, target, fresh, top_level)) = stack.pop() {
             if cancelled.load(Ordering::Relaxed) {
                 return Err("Planning was cancelled.".into());
             }
-            scope.mutation_source(&source)?;
+            if !top_level {
+                scope.mutation_source(&source)?;
+            }
             let identity = fingerprint(&source)?;
             let (resolution, target, existing) = match target {
                 Some(target) if !fresh => {
@@ -1295,7 +1338,16 @@ fn plan_with_target_name(
                 }
                 target => (Resolution::Create, target, None),
             };
-            if identity.directory && resolution != Resolution::Skip {
+            // Delete, Recycle, and non-merging same-volume Move act on each unit as a whole,
+            // so planning/journaling only needs the unit itself rather than every descendant.
+            let descend = match (operation, strategy) {
+                (Operation::Recycle | Operation::Delete, _) => false,
+                (Operation::Move, Some(MoveStrategy::SameVolume)) => {
+                    resolution == Resolution::Merge
+                }
+                _ => resolution != Resolution::Skip,
+            };
+            if identity.directory && descend {
                 let fresh = resolution != Resolution::Merge;
                 for child in
                     fs::read_dir(&source).map_err(|e| io_error("Read folder", &source, e))?
@@ -1305,7 +1357,7 @@ fn plan_with_target_name(
                     if !fresh && let Some(path) = &child_target {
                         reserved.insert(folded(path));
                     }
-                    stack.push((child.path(), child_target, fresh));
+                    stack.push((child.path(), child_target, fresh, false));
                 }
             }
             nodes.push(PlannedNode {
@@ -1325,12 +1377,6 @@ fn plan_with_target_name(
             .then(a.source.cmp(&b.source))
     });
     let destination_identity = destination.as_deref().map(fingerprint).transpose()?;
-    let strategy = match (operation, &destination) {
-        (Operation::Move, Some(destination)) => {
-            Some(move_strategy(&sources, destination, options)?)
-        }
-        _ => None,
-    };
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let timestamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1390,6 +1436,7 @@ impl Outcome {
             }
             Operation::Move if across => "moved across drives (verified)",
             Operation::Move => "moved",
+            Operation::Delete => return Some(format!("{} permanently deleted", self.completed.len())),
             Operation::Recycle => return None,
         };
         if !across && self.replaced.is_empty() && self.merged.is_empty() && self.skipped.is_empty()
@@ -2118,6 +2165,9 @@ pub fn execute_with(
         if let Some(progress) = hooks.progress {
             progress.started.get_or_init(Instant::now);
         }
+        if let Some(progress) = hooks.delete_progress {
+            progress.started.get_or_init(Instant::now);
+        }
         match (plan.operation, plan.strategy) {
             (Operation::Copy, _) => {
                 let all: Vec<usize> = (0..plan.nodes.len()).collect();
@@ -2297,6 +2347,53 @@ pub fn execute_with(
                     outcome.completed.push(source.clone());
                 }
             }
+            (Operation::Delete, _) => {
+                for source in &plan.sources {
+                    if cancelled.load(Ordering::Relaxed) {
+                        outcome.cancelled = true;
+                        break;
+                    }
+                    scope.mutation_source(source)?;
+                    let top = plan
+                        .nodes
+                        .iter()
+                        .find(|node| node.source == *source)
+                        .ok_or("Approved delete source identity missing.")?;
+                    if fingerprint(source)? != top.identity {
+                        return Err(format!(
+                            "Source changed; deletion stopped: {}",
+                            display_path(source)
+                        ));
+                    }
+                    if cancelled.load(Ordering::Relaxed) {
+                        outcome.cancelled = true;
+                        break;
+                    }
+                    let finished = remove_permanently(
+                        source,
+                        top.identity.directory,
+                        cancelled,
+                        hooks.delete_progress,
+                    )?;
+                    if !finished {
+                        outcome.cancelled = true;
+                        break;
+                    }
+                    if source
+                        .try_exists()
+                        .map_err(|e| io_error("Verify permanent deletion", source, e))?
+                    {
+                        return Err(format!(
+                            "Source still exists after permanent deletion: {}",
+                            display_path(source)
+                        ));
+                    }
+                    outcome.completed.push(source.clone());
+                    if let Some(progress) = hooks.delete_progress {
+                        progress.completed_items.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
         }
         Ok(())
     })();
@@ -2322,6 +2419,7 @@ fn effects(plan: &Plan, outcome: &Outcome) -> crate::undo::Effects {
     let kind = match (plan.operation, plan.strategy) {
         (Operation::Copy, _) => Kind::Copy,
         (Operation::Recycle, _) => Kind::Recycle,
+        (Operation::Delete, _) => Kind::Delete,
         (
             Operation::Move,
             Some(MoveStrategy::CrossVolume {
@@ -2338,6 +2436,9 @@ fn effects(plan: &Plan, outcome: &Outcome) -> crate::undo::Effects {
     };
     if kind == Kind::Recycle {
         effects.recycled = outcome.completed.clone();
+        return effects;
+    }
+    if kind == Kind::Delete {
         return effects;
     }
     let completed: BTreeSet<&Path> = outcome.completed.iter().map(PathBuf::as_path).collect();
@@ -2444,6 +2545,128 @@ fn lock_paths(paths: BTreeSet<PathBuf>) -> FileResult<Guards> {
         handles.push((path, handle));
     }
     Ok(handles)
+}
+
+fn clear_readonly(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::platform::clear_readonly_attribute(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut perms = fs::symlink_metadata(path)?.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            fs::set_permissions(path, perms)?;
+        }
+        Ok(())
+    }
+}
+
+fn remove_file_force(path: &Path) -> FileResult<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            let _ = clear_readonly(path);
+            fs::remove_file(path).map_err(|e| io_error("Delete file", path, e))
+        }
+        Err(error) => Err(io_error("Delete file", path, error)),
+    }
+}
+
+fn remove_dir_force(path: &Path) -> FileResult<()> {
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            let _ = clear_readonly(path);
+            fs::remove_dir(path).map_err(|e| io_error("Delete folder", path, e))
+        }
+        Err(error) => Err(io_error("Delete folder", path, error)),
+    }
+}
+
+fn is_directory_attr(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x10 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_dir()
+    }
+}
+
+/// Permanently removes a validated file or directory tree without following any internal
+/// symlinks, junctions or other reparse points. Returns `Ok(false)` when cancelled mid-tree.
+fn remove_permanently(
+    root: &Path,
+    directory: bool,
+    cancelled: &AtomicBool,
+    progress: Option<&DeleteProgress>,
+) -> FileResult<bool> {
+    let bump = || {
+        if let Some(progress) = progress {
+            progress.removed_entries.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    if !directory {
+        remove_file_force(root)?;
+        bump();
+        return Ok(true);
+    }
+    let mut stack = vec![(root.to_path_buf(), false)];
+    let mut ops = 0usize;
+    while let Some((dir, visited)) = stack.pop() {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        if visited {
+            remove_dir_force(&dir)?;
+            bump();
+            continue;
+        }
+        let meta = fs::symlink_metadata(&dir).map_err(|e| io_error("Inspect folder", &dir, e))?;
+        if reparse(&meta) {
+            // Never follow junctions or directory symlinks; remove the link itself.
+            if is_directory_attr(&meta) {
+                remove_dir_force(&dir)?;
+            } else {
+                remove_file_force(&dir)?;
+            }
+            bump();
+            continue;
+        }
+        stack.push((dir.clone(), true));
+        let entries = fs::read_dir(&dir).map_err(|e| io_error("Read folder", &dir, e))?;
+        for entry in entries {
+            ops += 1;
+            if ops & 63 == 0 && cancelled.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            let entry = entry.map_err(|e| io_error("Read item", &dir, e))?;
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|e| io_error("Inspect item", &path, e))?;
+            if file_type.is_symlink() {
+                let meta =
+                    fs::symlink_metadata(&path).map_err(|e| io_error("Inspect link", &path, e))?;
+                if is_directory_attr(&meta) {
+                    remove_dir_force(&path)?;
+                } else {
+                    remove_file_force(&path)?;
+                }
+                bump();
+            } else if file_type.is_dir() {
+                stack.push((path, false));
+            } else {
+                remove_file_force(&path)?;
+                bump();
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub fn read_bytes(path: &Path) -> FileResult<Vec<u8>> {

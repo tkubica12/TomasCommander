@@ -249,6 +249,7 @@ pub(super) fn operation_name(operation: Operation) -> &'static str {
         Operation::Copy => "copy",
         Operation::Move => "move",
         Operation::Recycle => "delete",
+        Operation::Delete => "delete_permanent",
     }
 }
 
@@ -256,7 +257,7 @@ pub(super) fn review_name(plan: &Plan) -> &'static str {
     match plan.operation() {
         Operation::Copy => "review_copy",
         Operation::Move => "review_move",
-        Operation::Recycle => "review_delete",
+        Operation::Recycle | Operation::Delete => "review_delete",
     }
 }
 
@@ -986,7 +987,7 @@ impl Ledger {
             ),
             plan == Some(Operation::Copy),
             plan == Some(Operation::Move),
-            plan == Some(Operation::Recycle),
+            matches!(plan, Some(Operation::Recycle | Operation::Delete)),
             self.error.is_some(),
             self.file_agent.open,
             self.ai.open,

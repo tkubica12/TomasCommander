@@ -20,13 +20,20 @@ it is not discarded or omitted from execution validation.
 
 Sources/targets are resolved and inspected. Roots, links/junctions/reparse
 points, special files, duplicate/parent-child selections and directory-into-self
-operations fail. Recursive membership and metadata/Windows file identities are
-rechecked after approval. Changed sources/destinations require a new plan.
+operations fail. For Copy and cross-volume Move, recursive membership and
+metadata/Windows file identities are rechecked after approval. For Delete,
+Recycle, and non-merging same-volume Move (atomic handle rename), planning and
+journaling bind only the top-level units (and merged folders when merging) so
+large directory trees plan rapidly and stay well below the journal record limit.
+Changed sources/destinations require a new plan.
 
-Before execution the worker exclusively claims and flushes the plan's unique
-key, paths and fingerprints to `preferences.operations` beside settings.
-The journal is initialized before planning. Clones/restarts/app instances cannot
-replay a claimed plan, even if an output later disappears.
+Before execution the worker validates the snapshot size against the 16 MiB
+record limit before creating the record file, then exclusively claims and
+flushes the plan's unique key, paths and fingerprints to `preferences.operations`
+beside settings. An oversized or failed initial claim never leaves an empty or
+damaged record behind. The journal is initialized before planning.
+Clones/restarts/app instances cannot replay a claimed plan, even if an output
+later disappears.
 
 Results and completion markers are durable. Missing completion means unknown
 outcome, not permission to retry. Overlapping new plans fail until actual state
@@ -42,7 +49,8 @@ Archive only reviewed/reconciled records deliberately.
 |---|---|
 | Copy | New files/folders are created exclusively. Existing destinations follow the reviewed conflict policy (below); nothing is overwritten in place. Bounded streaming, length checks and flush. Sources remain. Preserves each copied file's modification time; does not preserve creation time, full ACLs or alternate streams. |
 | Move | Same volume (equal volume serial and volume root of the real, resolved paths, so mapped/subst drives compare by their actual volume): identity-verified handle rename with pinned ancestors and replacement disabled; merged folders move their children individually and emptied source folders are then removed only if empty. Different volumes: copy, verify, recycle (below). No permanent-delete fallback. |
-| Recycle | Windows IFileOperation recycling with an abort when recycling is not advertised. No application permanent-delete fallback. |
+| Delete | Interactive Delete (`Ctrl+Shift+D`, `/delete`, toolbar/context Delete) permanently removes the approved items and their contents without using the Recycle Bin (not undoable). Clears read-only attributes when needed and removes internal symlinks/junctions without following their targets. Supports mid-operation cancellation and live progress. |
+| Recycle | Windows IFileOperation recycling with an abort when recycling is not advertised. Used by AI commands, AI change proposals, conflict replacement, cross-volume Move originals and Undo. No application permanent-delete fallback. |
 | Rename / New folder | Same-folder exact plan; validated Windows names; no collisions, case-only rename, merge or replay. New folder is empty. |
 | Source Save | Frozen original/UTF-8 bytes; BOM/LF/CRLF preservation; invalid JSON, readonly/mixed encoding and stale content fail. Protected staging, byte verification and ReplaceFileW replace only the approved original. |
 | ZIP effects | CRC-checked bounded members, exact member/physical plans and staged publication/rewrite. Source removal follows destination verification. No overwrite/merge, ZIP-to-ZIP or virtual recycling; conflict policies do not apply to ZIP flows. |

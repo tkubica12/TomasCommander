@@ -804,10 +804,16 @@ impl Ledger {
                     self.usage.operation = Some(pending);
                     self.cancellation.store(false, Ordering::Relaxed);
                     let progress = files::CopyProgress::for_plan(&plan).map(Arc::new);
-                    match self.work.try_send(Work::Execute(plan, progress.clone())) {
+                    let delete_progress = files::DeleteProgress::for_plan(&plan).map(Arc::new);
+                    match self.work.try_send(Work::Execute(
+                        plan,
+                        progress.clone(),
+                        delete_progress.clone(),
+                    )) {
                         Ok(()) => {
                             self.operation_busy = true;
                             self.copy_progress = progress;
+                            self.delete_progress = delete_progress;
                             self.log("Executing approved plan...");
                         }
                         Err(error) => {
@@ -1114,6 +1120,11 @@ pub(super) fn plan_review(
     ));
     if let Some(destination) = plan.destination() {
         confirmation_path(ui, "To", destination);
+    } else if plan.operation() == Operation::Delete {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "Permanent deletion — files will NOT go to the Recycle Bin.",
+        );
     } else {
         ui.label("To: Recycle Bin");
     }
@@ -1135,6 +1146,9 @@ pub(super) fn plan_review(
             Operation::Copy => "Sources are kept. No overwrite.",
             Operation::Move => "Sources are moved. No overwrite.",
             Operation::Recycle => "Recoverable from the Recycle Bin. No permanent deletion.",
+            Operation::Delete => {
+                "Cannot be undone. Selected items and all their contents will be permanently removed."
+            }
         });
         cross_volume_line(ui, across);
         if let Some(strategy) = across {
@@ -1150,6 +1164,8 @@ pub(super) fn plan_review(
             plan.operation().name(),
             conflicts.replace
         )
+    } else if plan.operation() == Operation::Delete {
+        "Delete permanently".to_owned()
     } else {
         plan.operation().name().to_owned()
     };

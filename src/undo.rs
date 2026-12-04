@@ -43,6 +43,7 @@ pub enum Kind {
     MoveAcross,
     MoveAcrossKept,
     Recycle,
+    Delete,
     Rename,
     NewFolder,
     ZipCreate,
@@ -54,7 +55,7 @@ pub enum Kind {
     Undo,
 }
 
-const KINDS: [(Kind, &str, &str, &str); 14] = [
+const KINDS: [(Kind, &str, &str, &str); 15] = [
     (Kind::Copy, "copy", "Copy", "Undo Copy"),
     (Kind::Move, "move", "Move", "Undo Move"),
     (Kind::MoveAcross, "move-across", "Move", "Undo Move"),
@@ -65,6 +66,7 @@ const KINDS: [(Kind, &str, &str, &str); 14] = [
         "Undo Move",
     ),
     (Kind::Recycle, "delete", "Delete", "Undo Delete"),
+    (Kind::Delete, "delete-permanent", "Delete (permanent)", "Undo"),
     (Kind::Rename, "rename", "Rename", "Undo Rename"),
     (
         Kind::NewFolder,
@@ -131,6 +133,7 @@ impl Kind {
     /// Why records of this kind are never undoable.
     pub fn refusal(self) -> Option<&'static str> {
         match self {
+            Self::Delete => Some("Not undoable: permanent delete"),
             Self::ZipInsert | Self::ZipInsertMove => Some("Not undoable: ZIP insert"),
             Self::ZipExtractMove => Some("Not undoable: move out of ZIP"),
             Self::Save => Some("Not undoable: source Save"),
@@ -471,6 +474,7 @@ struct Record {
     kept: Vec<(PathBuf, PathBuf, Option<Mark>)>,
     /// The outcome lists `kept=` originals of a cross-volume Move.
     originals_kept: bool,
+    completed_count: usize,
 }
 
 fn unescape(value: &str) -> String {
@@ -544,7 +548,11 @@ impl Record {
                 };
                 match name {
                     "cancelled" => record.cancelled = value == "true",
-                    "completed" | "created" => record.changed = true,
+                    "completed" => {
+                        record.changed = true;
+                        record.completed_count += 1;
+                    }
+                    "created" => record.changed = true,
                     "kept" => record.originals_kept = true,
                     "error" => record.error = Some(unescape(value)),
                     "undo_format" => {
@@ -646,13 +654,17 @@ impl Record {
                 };
             }
             _ => {
-                let count = self.created.len()
-                    + self.moved.len()
-                    + if kind == Kind::Recycle {
-                        self.recycled.len()
-                    } else {
-                        0
-                    };
+                let count = if kind == Kind::Delete {
+                    self.completed_count
+                } else {
+                    self.created.len()
+                        + self.moved.len()
+                        + if kind == Kind::Recycle {
+                            self.recycled.len()
+                        } else {
+                            0
+                        }
+                };
                 (count > 0).then(|| {
                     let mut text = items(count);
                     if let Some(destination) = &self.destination {

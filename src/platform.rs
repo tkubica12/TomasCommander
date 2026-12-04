@@ -891,6 +891,32 @@ pub fn move_no_replace(_source: &Path, _target: &Path) -> FileResult<()> {
     Err("Non-overwriting native moves currently require Windows.".into())
 }
 
+#[cfg(windows)]
+pub fn clear_readonly_attribute(path: &Path) -> std::io::Result<()> {
+    use windows::{
+        Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
+            INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
+        },
+        core::PCWSTR,
+    };
+    let value = wide(path).map_err(std::io::Error::other)?;
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(value.as_ptr())) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return Err(std::io::Error::last_os_error());
+    }
+    if attrs & FILE_ATTRIBUTE_READONLY.0 != 0 {
+        unsafe {
+            SetFileAttributesW(
+                PCWSTR(value.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(attrs & !FILE_ATTRIBUTE_READONLY.0),
+            )
+        }
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+    Ok(())
+}
+
 pub fn recycle(path: &Path) -> FileResult<()> {
     recycle_many(&[path.to_owned()])
 }

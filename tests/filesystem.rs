@@ -6117,3 +6117,117 @@ fn ai_batch_dry_run_reports_every_problem_and_settings_changes_without_effects()
     assert!(record_texts(&journal_root).is_empty());
     fixture.own(&records_in(&journal_root));
 }
+
+#[test]
+fn permanent_delete_removes_trees_readonly_files_and_junctions_without_following_targets() {
+    use tomas_commander::{journal::Journal, undo};
+    let mut fixture = Fixture::new("permanent-delete");
+    let work = fixture.directory("Work");
+    let tree = fixture.directory("Work\\BigTree");
+    fixture.directory("Work\\BigTree\\Nested");
+    let readonly = fixture.file("Work\\BigTree\\Nested\\pack.idx", b"readonly git object");
+    let mut perms = fs::metadata(&readonly).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&readonly, perms).unwrap();
+    let loose = fixture.file("Work\\loose.txt", b"loose file");
+
+    // External sibling target pointed to by an internal junction inside BigTree.
+    let target = fixture.directory("KeepTarget");
+    let preserved = fixture.file("KeepTarget\\precious.txt", b"must never be touched");
+    let junction = tree.join("linked-dir");
+    let status = Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &junction.display().to_string(),
+            &target.display().to_string(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+
+    let journal_root = fixture.directory("Journal");
+    let journal = Journal::new(journal_root.clone());
+    let scope = fixture.scope();
+    let cancel = AtomicBool::new(false);
+
+    let plan = files::plan(
+        &scope,
+        1,
+        Operation::Delete,
+        &[tree.clone(), loose.clone()],
+        None,
+    )
+    .unwrap();
+
+    // Unapproved execution never mutates.
+    let denied = journal.execute(&scope, &plan, false, &cancel);
+    assert!(denied.error.is_some());
+    assert!(tree.exists() && loose.exists());
+
+    // Approved execution removes BigTree (including readonly file & junction) and loose.txt,
+    // without following the junction into KeepTarget.
+    let progress = files::DeleteProgress::for_plan(&plan).unwrap();
+    let outcome = journal.execute_with(
+        &scope,
+        &plan,
+        true,
+        &cancel,
+        &files::Hooks {
+            delete_progress: Some(&progress),
+            ..Default::default()
+        },
+    );
+    assert!(outcome.error.is_none(), "{outcome:?}");
+    assert!(!outcome.cancelled);
+    assert_eq!(outcome.completed.len(), 2);
+    assert!(outcome.incomplete.is_empty());
+    assert_eq!(outcome.summary().as_deref(), Some("2 permanently deleted"));
+    assert!(!tree.exists() && !loose.exists());
+    assert_eq!(fs::read(&preserved).unwrap(), b"must never be touched");
+    let (_, completed_items, removed_entries) = progress.snapshot().unwrap();
+    assert_eq!(completed_items, 2);
+    assert!(removed_entries >= 5, "removed_entries={removed_entries}");
+
+    // Journal snapshot stays compact (top-level sources only, not nested descendants).
+    let texts = record_texts(&journal_root);
+    assert_eq!(texts.len(), 1);
+    assert_eq!(
+        texts[0]
+            .lines()
+            .filter(|line| line.starts_with("source="))
+            .count(),
+        2,
+        "Only top-level sources should be recorded in the journal."
+    );
+    assert!(texts[0].contains("\nkind=delete-permanent\n"));
+    assert!(texts[0].ends_with("finished\n"));
+
+    // Permanent delete is recorded in Operations history as non-undoable and cannot be replayed.
+    let history = undo::history(&scope, &journal, 20, &cancel).unwrap();
+    assert_eq!(history[0].label, "Delete (permanent): 2 items");
+    assert_eq!(
+        history[0].status,
+        undo::Status::Refused("Not undoable: permanent delete".into())
+    );
+    assert!(undo::prepare(&scope, &journal, 2, None, &cancel).is_err());
+    assert!(
+        journal
+            .execute(&scope, &plan, true, &cancel)
+            .error
+            .unwrap()
+            .contains("Claim")
+    );
+
+    // Pre-cancelled delete makes no changes.
+    let kept = fixture.file("Work\\kept.txt", b"stay");
+    let plan = files::plan(&scope, 3, Operation::Delete, std::slice::from_ref(&kept), None).unwrap();
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    let outcome = journal.execute(&scope, &plan, true, &cancel);
+    assert!(outcome.cancelled);
+    assert!(kept.exists());
+    assert!(work.is_dir());
+
+    fixture.own(&records_in(&journal_root));
+}

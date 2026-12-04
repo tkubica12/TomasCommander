@@ -299,17 +299,6 @@ impl Journal {
                 );
             }
         }
-        let path = self.root.join(format!("{key}.operation"));
-        let mut record = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| {
-                format!(
-                    "Claim operation once; inspect {} before retrying: {e}",
-                    files::display_path(&path)
-                )
-            })?;
         // The start time bounds Recycle Bin matches for a later undo.
         let batch = self
             .batch
@@ -322,10 +311,25 @@ impl Journal {
                 "Approved plan exceeds the durable journal limit; no mutation performed.".into(),
             );
         }
-        record
+        let path = self.root.join(format!("{key}.operation"));
+        let mut record = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| {
+                format!(
+                    "Claim operation once; inspect {} before retrying: {e}",
+                    files::display_path(&path)
+                )
+            })?;
+        if let Err(e) = record
             .write_all(snapshot.as_bytes())
             .and_then(|()| record.sync_all())
-            .map_err(|e| format!("Persist approved plan; no mutation performed: {e}"))?;
+        {
+            drop(record);
+            let _ = fs::remove_file(&path);
+            return Err(format!("Persist approved plan; no mutation performed: {e}"));
+        }
         Ok(record)
     }
 
@@ -521,4 +525,40 @@ fn recorded_paths(text: &str) -> FileResult<Vec<PathBuf>> {
         })
         .map(decode_path)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn oversized_claim_fails_without_leaving_a_damaged_record_behind() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "tc-journal-limit-{}-{nonce}",
+            std::process::id()
+        ));
+        let journal = Journal::new(root.clone());
+        let oversized = "x".repeat(MAX_RECORD_BYTES as usize);
+        let error = journal
+            .claim_snapshot("oversized-plan", &oversized, &[])
+            .unwrap_err();
+        assert!(error.contains("durable journal limit"), "{error}");
+        assert!(!root.join("oversized-plan.operation").exists());
+        assert!(journal.pending().unwrap().is_empty());
+
+        let mut valid = journal
+            .claim_snapshot("valid-plan", "operation=Delete\nid=1\n", &[])
+            .unwrap();
+        valid.write_all(b"\ncancelled=false\nfinished\n").unwrap();
+        valid.sync_all().unwrap();
+        drop(valid);
+        assert!(journal.pending().unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

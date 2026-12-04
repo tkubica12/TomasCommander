@@ -442,7 +442,7 @@ impl Ledger {
                 let operation = match command {
                     Command::Copy => Operation::Copy,
                     Command::Move => Operation::Move,
-                    _ => Operation::Recycle,
+                    _ => Operation::Delete,
                 };
                 let sources = self.panes[self.active].targets();
                 if sources.is_empty() {

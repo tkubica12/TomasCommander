@@ -119,6 +119,7 @@ impl Ledger {
             cancellation,
             operation_busy: false,
             copy_progress: None,
+            delete_progress: None,
             plan: None,
             review: None,
             next_id: 1,
@@ -588,16 +589,19 @@ fn spawn_file_worker(
                         )
                     }),
                 },
-                Work::Execute(plan, progress) => WorkResult::Executed(journal.execute_with(
-                    &worker_scope,
-                    &plan,
-                    true,
-                    &cancel,
-                    &files::Hooks {
-                        progress: progress.as_deref(),
-                        ..Default::default()
-                    },
-                )),
+                Work::Execute(plan, progress, delete_progress) => {
+                    WorkResult::Executed(journal.execute_with(
+                        &worker_scope,
+                        &plan,
+                        true,
+                        &cancel,
+                        &files::Hooks {
+                            progress: progress.as_deref(),
+                            delete_progress: delete_progress.as_deref(),
+                            ..Default::default()
+                        },
+                    ))
+                }
                 Work::Save(preferences) => WorkResult::Saved(preferences.save(&settings)),
                 Work::Code(path) => WorkResult::Code(platform::open_vscode(&path)),
                 Work::Open(path) => WorkResult::Open(

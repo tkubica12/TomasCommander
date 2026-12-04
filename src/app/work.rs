@@ -270,7 +270,11 @@ pub(super) enum Work {
         destination: PathBuf,
         policy: ConflictPolicy,
     },
-    Execute(Plan, Option<Arc<files::CopyProgress>>),
+    Execute(
+        Plan,
+        Option<Arc<files::CopyProgress>>,
+        Option<Arc<files::DeleteProgress>>,
+    ),
     #[cfg(feature = "native-desktop-tests")]
     DesktopRejections(PathBuf),
     Save(Preferences),
@@ -492,6 +496,7 @@ impl Ledger {
         self.usage_operation_finished(&outcome);
         self.operation_busy = false;
         self.copy_progress = None;
+        self.delete_progress = None;
         self.history = None;
         self.last_batch = None;
         if let Err(error) = self.recent.record_many(

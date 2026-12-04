@@ -841,7 +841,7 @@ impl Ledger {
                                         pane.focused = Some(path.clone()); self.active = index;
                                         row_command = Some((Command::Clone, Via::ContextMenu)); ui.close();
                                     }
-                                    for (command, label) in [(Command::OpenWith, "Open with"), (Command::Preview, "Internal preview"), (Command::Rename, "Rename"), (Command::Copy, "Copy"), (Command::Move, "Move"), (Command::Recycle, "Recycle")] {
+                                    for (command, label) in [(Command::OpenWith, "Open with"), (Command::Preview, "Internal preview"), (Command::Rename, "Rename"), (Command::Copy, "Copy"), (Command::Move, "Move"), (Command::Recycle, "Delete")] {
                                         if ui.button(label).clicked() {
                                             if !pane.selected.contains(&path) {
                                                 pane.selected.clear();

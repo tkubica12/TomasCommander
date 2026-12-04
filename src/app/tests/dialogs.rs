@@ -850,3 +850,36 @@ fn operations_rows_offer_undo_only_when_undoable_and_show_short_reasons() {
     });
     output.textures_delta.clear();
 }
+
+#[test]
+fn permanent_delete_review_warns_clearly_and_uses_delete_permanently_label() {
+    let fixture = ReviewFixture::new("review-permanent-delete");
+    let plan = files::plan(
+        &fixture.scope,
+        1,
+        Operation::Delete,
+        &fixture.sources,
+        None,
+    )
+    .unwrap();
+    let mut review = PlanReview::new(&plan);
+    let mut focus = true;
+    let (action, text, _) = review_frame(
+        &egui::Context::default(),
+        &plan,
+        &mut review,
+        &mut focus,
+        vec![],
+    );
+    assert!(action.is_none());
+    for expected in [
+        "Delete 2 items",
+        "Permanent deletion — files will NOT go to the Recycle Bin.",
+        "Cannot be undone.",
+        "Delete permanently",
+    ] {
+        assert!(text.contains(expected), "{expected:?} missing in {text}");
+    }
+    assert!(!text.contains("To: Recycle Bin"), "{text}");
+    assert!(!text.contains("Recoverable from the Recycle Bin"), "{text}");
+}

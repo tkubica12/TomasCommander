@@ -112,6 +112,7 @@ pub struct Ledger {
     cancellation: Arc<AtomicBool>,
     operation_busy: bool,
     copy_progress: Option<Arc<files::CopyProgress>>,
+    delete_progress: Option<Arc<files::DeleteProgress>>,
     plan: Option<Plan>,
     review: Option<PlanReview>,
     next_id: u64,

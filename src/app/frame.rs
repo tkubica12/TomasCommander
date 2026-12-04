@@ -30,6 +30,16 @@ fn copy_status(progress: &files::CopyProgress) -> String {
     status
 }
 
+fn delete_status(progress: &files::DeleteProgress) -> String {
+    let Some((_, completed, removed)) = progress.snapshot() else {
+        return format!("Checking delete plan / {} items", progress.total_items);
+    };
+    format!(
+        "Deleting permanently / {completed}/{} items / {removed} removed",
+        progress.total_items
+    )
+}
+
 impl eframe::App for Ledger {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.usage_session_end();
@@ -425,14 +435,27 @@ impl Ledger {
                     self.usage_action("/cancel-work", Via::Button, "");
                     self.cancellation.store(true, Ordering::Relaxed);
                 }
-                let progress = self.copy_progress.as_ref().map(|progress| {
-                    ui.ctx().request_repaint_after(Duration::from_millis(200));
-                    if self.cancellation.load(Ordering::Relaxed) {
-                        "Cancelling copy...".to_owned()
-                    } else {
-                        copy_status(progress)
-                    }
-                });
+                let progress = self
+                    .copy_progress
+                    .as_ref()
+                    .map(|progress| {
+                        ui.ctx().request_repaint_after(Duration::from_millis(200));
+                        if self.cancellation.load(Ordering::Relaxed) {
+                            "Cancelling copy...".to_owned()
+                        } else {
+                            copy_status(progress)
+                        }
+                    })
+                    .or_else(|| {
+                        self.delete_progress.as_ref().map(|progress| {
+                            ui.ctx().request_repaint_after(Duration::from_millis(200));
+                            if self.cancellation.load(Ordering::Relaxed) {
+                                "Cancelling delete...".to_owned()
+                            } else {
+                                delete_status(progress)
+                            }
+                        })
+                    });
                 let status = progress.as_deref().unwrap_or(&self.status);
                 ui.add(egui::Label::new(RichText::new(status).monospace().small()).truncate())
                     .on_hover_text(status);
